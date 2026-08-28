@@ -1,6 +1,16 @@
 -- Basecamp reporting pipeline: raw data schema
 -- Run this once in Supabase Dashboard -> SQL Editor.
 
+-- Single source of truth for who may sign in to the dashboard. Google OAuth
+-- alone would let any prodbrew.com account authenticate (the app is set up
+-- as Internal, org-wide) -- this table is the actual allow-list, checked by
+-- both the Next.js login gate and the Flask API on every request.
+create table if not exists allowed_users (
+  email text primary key,
+  added_at timestamptz not null default now()
+);
+alter table allowed_users enable row level security;
+
 create table if not exists people (
   id bigint primary key,
   name text not null,

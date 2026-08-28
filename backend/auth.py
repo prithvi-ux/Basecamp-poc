@@ -3,7 +3,12 @@
 be a UI gate -- anyone who found the Flask URL could call the report
 endpoints directly with no auth at all. Validation is a live call to
 Supabase's own /auth/v1/user, so a signed-out or revoked session is
-rejected immediately without Flask needing to know GoTrue's signing key."""
+rejected immediately without Flask needing to know GoTrue's signing key.
+
+Google sign-in alone would let any Google account in, not just the fixed
+team -- the `allowed_users` table (see allowed_users.py) is the actual
+gate (Google's own Internal/org-wide restriction is the first, looser
+layer; this is the one the frontend can't be trusted alone for)."""
 
 from functools import wraps
 
@@ -11,6 +16,7 @@ import requests
 from flask import jsonify, request
 
 from config import Config
+import allowed_users
 
 
 def _verify_token(token: str) -> dict | None:
@@ -33,6 +39,8 @@ def require_auth(view):
         user = _verify_token(header.removeprefix("Bearer "))
         if user is None:
             return jsonify({"ok": False, "error": "invalid or expired session"}), 401
+        if not allowed_users.is_allowed(user.get("email")):
+            return jsonify({"ok": False, "error": "not authorized"}), 403
         return view(*args, **kwargs)
 
     return wrapped

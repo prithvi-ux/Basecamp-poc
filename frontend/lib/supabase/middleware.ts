@@ -1,5 +1,6 @@
 import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
+import { isAllowedEmail } from "@/lib/supabase/admin";
 
 const PUBLIC_PATHS = ["/login", "/auth/callback"];
 
@@ -30,10 +31,15 @@ export async function updateSession(request: NextRequest) {
   } = await supabase.auth.getUser();
 
   const isPublic = PUBLIC_PATHS.some((p) => request.nextUrl.pathname.startsWith(p));
+  const isAllowed = await isAllowedEmail(user?.email);
 
-  if (!user && !isPublic) {
+  if (!isAllowed && !isPublic) {
     const url = request.nextUrl.clone();
     url.pathname = "/login";
+    if (user && !isAllowed) {
+      url.searchParams.set("denied", user.email ?? "");
+      await supabase.auth.signOut();
+    }
     return NextResponse.redirect(url);
   }
 
