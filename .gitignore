@@ -1,0 +1,26 @@
+# secrets / local env
+test.env
+.env
+.env.local
+backend/token_store.json
+
+# python
+backend/__pycache__/
+**/__pycache__/
+*.pyc
+.venv/
+venv/
+
+# dev artifacts
+backend/flask.log
+backend/sync_result.json
+
+# node / next.js
+node_modules/
+frontend/.next/
+frontend/out/
+frontend/build/
+frontend/*.tsbuildinfo
+frontend/next-env.d.ts
+frontend/.vercel
+npm-debug.log*
