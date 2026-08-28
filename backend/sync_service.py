@@ -1,4 +1,5 @@
 import datetime
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 import basecamp_client as bc
@@ -137,11 +138,53 @@ def sync_people(cache: PeopleCache) -> int:
     return len(people)
 
 
-def _sync_structure(cache: PeopleCache) -> tuple[dict, list]:
+def _existing_comment_counts() -> Counter:
+    """card_id -> how many comments we already have stored for it. Cheap:
+    comments are ~5k rows total, one paginated column-only fetch."""
+    rows = sb.fetch_all("comments", "card_id")
+    return Counter(r["card_id"] for r in rows)
+
+
+def _last_successful_sync_started_at() -> str | None:
+    resp = (
+        sb.get_client()
+        .table("sync_runs")
+        .select("started_at")
+        .eq("status", "success")
+        .order("started_at", desc=True)
+        .limit(1)
+        .execute()
+    )
+    return resp.data[0]["started_at"] if resp.data else None
+
+
+def _time_entries_start_date(last_sync_started_at: str | None) -> str:
+    if last_sync_started_at is None:
+        return "2020-01-01"  # first run ever -- full backfill
+    # Only the date portion is needed -- slicing it out sidesteps Postgres's
+    # variable microsecond precision, which datetime.fromisoformat on
+    # Python 3.10 can't parse (needs exactly 0, 3, or 6 fractional digits).
+    last_date = datetime.date.fromisoformat(last_sync_started_at[:10])
+    # 2-day overlap in case an entry got logged for a past date shortly
+    # after the previous sync finished.
+    return (last_date - datetime.timedelta(days=2)).isoformat()
+
+
+def _sync_structure(cache: PeopleCache, existing_comment_counts: Counter) -> tuple[dict, list]:
     """Walks projects -> card tables -> columns -> cards, batch-writing
-    everything except comments. Returns (counts, [(project_id, card) ...])
-    for the parallel comment-fetch phase that follows."""
-    counts = {"projects": 0, "cards": 0, "description_attachments": 0}
+    everything except comments. Card metadata (title/status/assignees/etc.)
+    always gets refreshed -- it's free, already returned by the column
+    listing. Only decides which cards need a *comments* re-fetch (the
+    actual expensive part, one Basecamp GET per card): a card whose
+    Basecamp comment count matches what we already have stored is skipped
+    entirely, since re-fetching would just return the same comments again.
+    This degrades to a full first-time sync automatically, since nothing
+    is stored yet to match against.
+
+    Returns (counts, [(project_id, card) ...]) -- the second being only the
+    cards that actually need their comments re-fetched, for the parallel
+    comment-fetch phase that follows."""
+    counts = {"projects": 0, "cards": 0, "cards_unchanged": 0, "description_attachments": 0}
     pending_cards: list[tuple[int, dict]] = []
 
     projects = bc.get_projects()
@@ -207,7 +250,13 @@ def _sync_structure(cache: PeopleCache) -> tuple[dict, list]:
                 sb.insert("attachments", desc_attachment_rows)
                 counts["description_attachments"] += len(desc_attachment_rows)
 
-                pending_cards.extend((project_id, card) for card in cards)
+                for card in cards:
+                    basecamp_count = card.get("comments_count") or 0
+                    stored_count = existing_comment_counts.get(card["id"], 0)
+                    if basecamp_count == stored_count:
+                        counts["cards_unchanged"] += 1
+                        continue
+                    pending_cards.append((project_id, card))
 
     return counts, pending_cards
 
@@ -278,15 +327,23 @@ def run_full_sync() -> dict:
     run_id = run.data[0]["id"]
 
     try:
+        # Captured before any writes this run makes, so it reflects the
+        # *previous* run's start -- the window this sync needs to cover.
+        last_sync_started_at = _last_successful_sync_started_at()
+
         cache = PeopleCache()
         people_count = sync_people(cache)
-        structure_counts, pending_cards = _sync_structure(cache)
+        existing_comment_counts = _existing_comment_counts()
+        structure_counts, pending_cards = _sync_structure(cache, existing_comment_counts)
         comment_counts = _sync_comments(cache, pending_cards)
-        time_entries_count = sync_time_entries(cache)
+        time_entries_count = sync_time_entries(
+            cache, start_date=_time_entries_start_date(last_sync_started_at)
+        )
 
         summary = {
             "projects_synced": structure_counts["projects"],
             "cards_synced": structure_counts["cards"],
+            "cards_unchanged": structure_counts["cards_unchanged"],
             "comments_synced": comment_counts["comments"],
             "people_synced": people_count,
             "time_entries_synced": time_entries_count,

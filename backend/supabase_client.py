@@ -35,3 +35,21 @@ def delete_where_in(table: str, column: str, values: list) -> None:
     if not values:
         return
     get_client().table(table).delete().in_(column, values).execute()
+
+
+def fetch_all(table: str, select: str, *, eq: dict | None = None) -> list[dict]:
+    """PostgREST caps a single response's page size -- page through
+    explicitly rather than assuming everything fits in one call."""
+    rows = []
+    page_size = 1000
+    offset = 0
+    while True:
+        query = get_client().table(table).select(select)
+        for col, val in (eq or {}).items():
+            query = query.eq(col, val)
+        resp = query.range(offset, offset + page_size - 1).execute()
+        rows.extend(resp.data)
+        if len(resp.data) < page_size:
+            break
+        offset += page_size
+    return rows

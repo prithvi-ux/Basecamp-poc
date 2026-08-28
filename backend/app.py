@@ -5,6 +5,7 @@ from config import Config
 import basecamp_client as bc
 import sync_service
 import reports
+import supabase_client as sb
 from auth import require_auth
 
 app = Flask(__name__)
@@ -36,6 +37,21 @@ def basecamp_callback():
 def sync_run():
     summary = sync_service.run_full_sync()
     return jsonify({"ok": True, "summary": summary})
+
+
+@app.get("/sync/status")
+@require_auth
+def sync_status():
+    resp = (
+        sb.get_client()
+        .table("sync_runs")
+        .select("*")
+        .order("id", desc=True)
+        .limit(1)
+        .execute()
+    )
+    latest = resp.data[0] if resp.data else None
+    return jsonify({"ok": True, "latest": latest})
 
 
 @app.get("/reports/resource-status")

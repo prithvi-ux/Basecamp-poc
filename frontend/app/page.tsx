@@ -21,6 +21,17 @@ type Group = {
 
 type FlatRow = CardEntry & { resource: string; project: string };
 
+type SyncRun = {
+  status: "running" | "success" | "error";
+  started_at: string;
+  finished_at: string | null;
+  projects_synced: number;
+  cards_synced: number;
+  comments_synced: number;
+  time_entries_synced: number;
+  error: string | null;
+};
+
 type Tab = "status" | "daily";
 type SortKey = "resource" | "project" | "title" | "status" | "updated_at" | "hours";
 type SortDir = "asc" | "desc";
@@ -31,6 +42,16 @@ function yesterday(): string {
   const d = new Date();
   d.setDate(d.getDate() - 1);
   return d.toISOString().slice(0, 10);
+}
+
+function timeAgo(iso: string): string {
+  const seconds = Math.floor((Date.now() - new Date(iso).getTime()) / 1000);
+  if (seconds < 60) return "just now";
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes}m ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h ago`;
+  return `${Math.floor(hours / 24)}d ago`;
 }
 
 function statusColor(status: string | null): string {
@@ -82,6 +103,8 @@ export default function Home() {
   const [date, setDate] = useState(yesterday());
   const [error, setError] = useState<string | null>(null);
   const [userEmail, setUserEmail] = useState<string | null>(null);
+  const [syncStatus, setSyncStatus] = useState<SyncRun | null>(null);
+  const [syncing, setSyncing] = useState(false);
 
   const [resourceFilter, setResourceFilter] = useState("all");
   const [projectFilter, setProjectFilter] = useState("all");
@@ -89,13 +112,17 @@ export default function Home() {
   const [sortKey, setSortKey] = useState<SortKey>("updated_at");
   const [sortDir, setSortDir] = useState<SortDir>("desc");
 
-  async function authedFetch(path: string) {
+  async function authedFetch(path: string, options: RequestInit = {}) {
     const supabase = createClient();
     const {
       data: { session },
     } = await supabase.auth.getSession();
     return fetch(`${API_BASE}${path}`, {
-      headers: session ? { Authorization: `Bearer ${session.access_token}` } : {},
+      ...options,
+      headers: {
+        ...options.headers,
+        ...(session ? { Authorization: `Bearer ${session.access_token}` } : {}),
+      },
     });
   }
 
@@ -105,32 +132,67 @@ export default function Home() {
     window.location.href = "/login";
   }
 
+  async function loadStatusReport() {
+    setError(null);
+    try {
+      const res = await authedFetch(`/reports/resource-status`);
+      if (!res.ok) throw new Error(`API returned ${res.status}`);
+      const body = await res.json();
+      setStatusGroups(body.data);
+    } catch (err) {
+      setError(String(err));
+    }
+  }
+
+  async function loadDailyReport() {
+    setError(null);
+    try {
+      const res = await authedFetch(`/reports/daily-work?date=${date}`);
+      if (!res.ok) throw new Error(`API returned ${res.status}`);
+      const body = await res.json();
+      setDailyGroups(body.data);
+    } catch (err) {
+      setError(String(err));
+    }
+  }
+
+  async function loadSyncStatus() {
+    try {
+      const res = await authedFetch(`/sync/status`);
+      if (!res.ok) return;
+      const body = await res.json();
+      setSyncStatus(body.latest);
+    } catch {
+      // status widget is non-critical -- fail silently
+    }
+  }
+
+  async function runSync() {
+    setSyncing(true);
+    try {
+      const res = await authedFetch(`/sync/run`, { method: "POST" });
+      if (!res.ok) throw new Error(`Sync failed: ${res.status}`);
+      await Promise.all([loadSyncStatus(), loadStatusReport(), tab === "daily" ? loadDailyReport() : Promise.resolve()]);
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setSyncing(false);
+    }
+  }
+
   useEffect(() => {
     const supabase = createClient();
     supabase.auth.getUser().then(({ data }) => setUserEmail(data.user?.email ?? null));
   }, []);
 
   useEffect(() => {
-    setError(null);
-    authedFetch(`/reports/resource-status`)
-      .then((res) => {
-        if (!res.ok) throw new Error(`API returned ${res.status}`);
-        return res.json();
-      })
-      .then((body) => setStatusGroups(body.data))
-      .catch((err) => setError(String(err)));
+    loadStatusReport();
+    loadSyncStatus();
   }, []);
 
   useEffect(() => {
     if (tab !== "daily") return;
-    setError(null);
-    authedFetch(`/reports/daily-work?date=${date}`)
-      .then((res) => {
-        if (!res.ok) throw new Error(`API returned ${res.status}`);
-        return res.json();
-      })
-      .then((body) => setDailyGroups(body.data))
-      .catch((err) => setError(String(err)));
+    loadDailyReport();
   }, [tab, date]);
 
   function switchTab(next: Tab) {
@@ -269,6 +331,33 @@ export default function Home() {
               Sign out
             </button>
           </div>
+        </div>
+
+        <div className="mt-3 flex flex-wrap items-center gap-3 rounded-xl border border-white/10 bg-white/[0.02] px-4 py-2.5 text-sm">
+          {syncStatus ? (
+            <span className="text-zinc-400">
+              {syncStatus.status === "error" ? (
+                <span className="text-rose-400">Last sync failed {timeAgo(syncStatus.started_at)}</span>
+              ) : syncStatus.status === "running" ? (
+                <span className="text-cyan-300">Sync in progress…</span>
+              ) : (
+                <>
+                  Last synced <span className="text-zinc-200">{timeAgo(syncStatus.started_at)}</span>
+                  {" · "}
+                  {syncStatus.cards_synced} cards, {syncStatus.comments_synced} new comments, {syncStatus.time_entries_synced} time entries
+                </>
+              )}
+            </span>
+          ) : (
+            <span className="text-zinc-500">No sync recorded yet</span>
+          )}
+          <button
+            onClick={runSync}
+            disabled={syncing}
+            className="ml-auto rounded-lg bg-gradient-to-r from-fuchsia-500 to-cyan-500 px-3 py-1.5 text-xs font-semibold text-white shadow-md shadow-fuchsia-500/20 transition hover:opacity-90 disabled:opacity-50"
+          >
+            {syncing ? "Syncing…" : "Sync Now"}
+          </button>
         </div>
 
         <div className="mt-6 grid grid-cols-2 gap-4 sm:grid-cols-4">
