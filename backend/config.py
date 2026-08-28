@@ -17,6 +17,7 @@ class Config:
 
     SUPABASE_URL = os.environ["SUPABASE_URL"]
     SUPABASE_SECRET_KEY = os.environ["SUPABASE_SECRET_KEY"]
+    SUPABASE_ANON_KEY = os.environ["SUPABASE_KEY"]
 
     FLASK_SECRET_KEY = os.environ.get("FLASK_SECRET_KEY", "dev-only-change-me")
 

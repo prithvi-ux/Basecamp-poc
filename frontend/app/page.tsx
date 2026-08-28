@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import { createClient } from "@/lib/supabase/client";
 
 type CardEntry = {
   title: string;
@@ -80,6 +81,7 @@ export default function Home() {
   const [dailyGroups, setDailyGroups] = useState<Group[] | null>(null);
   const [date, setDate] = useState(yesterday());
   const [error, setError] = useState<string | null>(null);
+  const [userEmail, setUserEmail] = useState<string | null>(null);
 
   const [resourceFilter, setResourceFilter] = useState("all");
   const [projectFilter, setProjectFilter] = useState("all");
@@ -87,9 +89,30 @@ export default function Home() {
   const [sortKey, setSortKey] = useState<SortKey>("updated_at");
   const [sortDir, setSortDir] = useState<SortDir>("desc");
 
+  async function authedFetch(path: string) {
+    const supabase = createClient();
+    const {
+      data: { session },
+    } = await supabase.auth.getSession();
+    return fetch(`${API_BASE}${path}`, {
+      headers: session ? { Authorization: `Bearer ${session.access_token}` } : {},
+    });
+  }
+
+  async function signOut() {
+    const supabase = createClient();
+    await supabase.auth.signOut();
+    window.location.href = "/login";
+  }
+
+  useEffect(() => {
+    const supabase = createClient();
+    supabase.auth.getUser().then(({ data }) => setUserEmail(data.user?.email ?? null));
+  }, []);
+
   useEffect(() => {
     setError(null);
-    fetch(`${API_BASE}/reports/resource-status`)
+    authedFetch(`/reports/resource-status`)
       .then((res) => {
         if (!res.ok) throw new Error(`API returned ${res.status}`);
         return res.json();
@@ -101,7 +124,7 @@ export default function Home() {
   useEffect(() => {
     if (tab !== "daily") return;
     setError(null);
-    fetch(`${API_BASE}/reports/daily-work?date=${date}`)
+    authedFetch(`/reports/daily-work?date=${date}`)
       .then((res) => {
         if (!res.ok) throw new Error(`API returned ${res.status}`);
         return res.json();
@@ -234,6 +257,16 @@ export default function Home() {
               }`}
             >
               Daily Work Report
+            </button>
+          </div>
+
+          <div className="flex items-center gap-3 text-sm text-zinc-400">
+            {userEmail && <span>{userEmail}</span>}
+            <button
+              onClick={signOut}
+              className="rounded-lg border border-white/10 px-3 py-1.5 transition hover:border-rose-400/40 hover:text-rose-300"
+            >
+              Sign out
             </button>
           </div>
         </div>

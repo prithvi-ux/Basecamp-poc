@@ -5,6 +5,7 @@ from config import Config
 import basecamp_client as bc
 import sync_service
 import reports
+from auth import require_auth
 
 app = Flask(__name__)
 app.secret_key = Config.FLASK_SECRET_KEY
@@ -31,17 +32,20 @@ def basecamp_callback():
 
 
 @app.post("/sync/run")
+@require_auth
 def sync_run():
     summary = sync_service.run_full_sync()
     return jsonify({"ok": True, "summary": summary})
 
 
 @app.get("/reports/resource-status")
+@require_auth
 def resource_status():
     return jsonify({"ok": True, "data": reports.resource_status_report()})
 
 
 @app.get("/reports/daily-work")
+@require_auth
 def daily_work():
     date_str = request.args.get("date")
     result = reports.daily_work_report(date_str)
